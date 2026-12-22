@@ -1,5 +1,4 @@
 module bio_params
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use precision_types,  only: rk
   use read_config_yaml, only: ConfigParams
   use str_utils,        only: to_lower
@@ -171,8 +170,6 @@ contains
                                                             finite=.true., positive=.true.)
             SedP%dispersion_ez = cfg_params%get_param_num(disp//'decay_depth', default=SedP%dispersion_ez, &
                                                           finite=.true., positive=.true.)
-            if (.not. ieee_is_finite(SedP%permeability) .or. .not. ieee_is_finite(SedP%dispersion_ez)) &
-                error stop 'Porewater dispersion requires finite permeability and decay depth.'
             SedP%output_dispersion = cfg_params%get_param_logical(disp//'output.porewater_dispersion', default=.false.)
             SedP%output_rek = cfg_params%get_param_logical(disp//'output.permeability_reynolds', default=.false.)
         end if
