@@ -16,7 +16,7 @@ module sediment
 
     public :: init_sediment, output_sed_profiles, clear_sediment_env, write_tracer_properties
     public :: phase_to_bulk, bulk_to_phase, phase_to_bulk_all, bulk_to_phase_all
-    public :: recover_faunal_activity, update_hydrodynamic_dispersion, bulk_solute_diffusivity
+    public :: recover_faunal_activity, update_hydrodynamic_dispersion
 
     real(rk), parameter :: faunal_recovery_seed = 1.0e-6_rk  ! Numerical seed for recovery from complete depletion
 
@@ -255,16 +255,6 @@ contains
             SE%faunal_activity = 1.0_rk
         end if
     end subroutine recover_faunal_activity
-
-    ! Porosity weights both terms once. Only molecular diffusion follows tortuous paths.
-    ! Keep the original order of operations for runs without physical mixing.
-    pure real(rk) function bulk_solute_diffusivity(SE, k, D0) result(diff)
-        type(SedimentEnv), intent(in) :: SE
-        integer, intent(in) :: k
-        real(rk), intent(in) :: D0
-
-        diff = SE%poro_w(k) * D0 / max(SE%theta2(k), 1.0e-12_rk) + SE%poro_w(k) * SE%dispersion(k)
-    end function bulk_solute_diffusivity
 
     ! z_w increases downwards from zero at the SWI. Only the extra mixing decays.
     ! Exponential profile motivated by Grant et al. (2020), doi:10.1029/2019WR026822.

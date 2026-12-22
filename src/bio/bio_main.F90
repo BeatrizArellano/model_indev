@@ -18,7 +18,7 @@ module bio_main
     use read_config_yaml,    only: ConfigParams
     use sediment,            only: init_sediment, output_sed_profiles, clear_sediment_env, write_tracer_properties, &
                                    phase_to_bulk, bulk_to_phase, phase_to_bulk_all, bulk_to_phase_all, recover_faunal_activity
-    use sediment,            only: update_hydrodynamic_dispersion, bulk_solute_diffusivity
+    use sediment,            only: update_hydrodynamic_dispersion
     use sediment_diffusion,  only: scalar_diffusion_sed
     use sediment_exchange,   only: compute_solute_flux_swi, apply_particulate_deposition, apply_bioirrigation, &
                                    compute_natural_erosion, apply_particulate_exchange
@@ -976,8 +976,12 @@ contains
             end do
             if (D0_max <= 0._rk) D0_max = 1.0e-9_rk   ! typical molecular D in seawater
 
+            ! Maximum bulk solute diffusivity at sediment interfaces.
+            ! Use the largest molecular diffusivity among active solutes
+            ! together with hydrodynamic dispersion to determine a safe timestep.
             do k = 0, BE%nsed
-                BE%SED%diff_sed_max(k) = bulk_solute_diffusivity(BE%SED, k, D0_max)
+                BE%SED%diff_sed_max(k) = BE%SED%poro_w(k) * D0_max / max(BE%SED%theta2(k), 1.0e-12_rk) &
+                                       + BE%SED%poro_w(k) * BE%SED%dispersion(k)
             end do
 
             ! Compute effective biodiffusivities for particulates
@@ -1171,11 +1175,26 @@ contains
                         c_w = BE%BS%interior_state(kwb, ivar)         ! bottom water [per water volume]
                         c_s = BE%BS%interior_state(kss, ivar)         ! concentration per porewater at top sed layer
                         phi_swi = BE%SED%poro_w(kswi)                 ! Porosity at the sediment-water interface
-                        ! Only the sediment side includes the physical enhancement.
+
+                        ! Effective porewater diffusivity at the sediment-water interface.
+                        ! Molecular diffusion is corrected for tortuosity, while hydrodynamic
+                        ! dispersion is added independently on the sediment side.
+                        ! Porosity is accounted for separately in compute_solute_flux_swi.
                         D0 = BE%SED%diff_sed0(ivar)
-                        Deff = D0 / max(BE%SED%theta2(kswi), 1.0e-12_rk) + BE%SED%dispersion(kswi)
+                        Deff = D0 / max(BE%SED%theta2(kswi), 1.0e-12_rk) &
+                             + BE%SED%dispersion(kswi)
+
+                        ! Build sediment interface diffusivity for BULK diffusion.
+                        ! Solute transport combines molecular diffusion corrected for
+                        ! tortuosity and hydrodynamic porewater dispersion.
+                        !
+                        !    D_eff = D0/theta^2 + D_disp
+                        !    F = - phi_w * D_eff * dC_pw/dz
+                        !
+                        ! The bulk diffusion solver requires diff_sed = phi_w * D_eff.
                         do k = 0, nsed
-                            BE%SED%diff_sed(k) = bulk_solute_diffusivity(BE%SED, k, D0)
+                            BE%SED%diff_sed(k) = BE%SED%poro_w(k) * D0 / max(BE%SED%theta2(k), 1.0e-12_rk) &
+                                               + BE%SED%poro_w(k) * BE%SED%dispersion(k)
                         end do
 
                         ! Exchange flux between sediment and water (positive upward into water)
