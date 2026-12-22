@@ -238,15 +238,6 @@ biogeochemistry:
         porosity_surface:     0.95    # Porosity at the sediment–water interface. If equal to porosity_depth, porosity is constant with depth.
         porosity_depth:       0.8     # Sediment porosity at a depth where compaction is stable.
         porosity_decay_depth: 4       # Depth scale over which sediment porosity decreases exponentially with depth [cm].
-        # Physical mixing of dissolved tracers in the sediment, independent of bioirrigation.
-        dispersion:
-            enabled: false            # Leave off to retain molecular diffusion alone in the local mixing term.
-            permeability: 1.0e-11     # Intrinsic permeability [m2]. Example sand value, required and positive when enabled.
-            decay_depth: 0.5          # Depth [cm] where 37% of the surface enhancement remains (default 0.5).
-            output:                   # Optional diagnostics, ignored when disabled. Both default to false.
-                porewater_dispersion: false    # Extra diffusivity at sediment interfaces [cm2 d-1].
-                permeability_reynolds: false   # Relative influence of flow and permeability at the seabed [-].
-
         # --- Bioturbation (particle mixing by fauna) ---
         bioturbation_mode: static       # off | static | dynamic [default=static]
         db_surface:                20.0 # Bioturbation diffusivity at the sediment surface (mixing intensity) [cm2 yr-1]

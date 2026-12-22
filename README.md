@@ -299,56 +299,7 @@ The main model will:
 2. Integrate the biogeochemical tracers consistently with the physics time-stepping.
 3. Transport tracers according to vertical diffusion and their specified sinking/floating speeds. 
 
-Choose the ecosystem modules and their parameters in `fabm.yaml`. Configure sediment transport in `main.yaml`. A sample configuration file can be found inside `sims/Biogeochemistry_toy_case/fabm.yaml`.
-
-### Hydrodynamic porewater dispersion
-
-Bottom currents can move water through connected sediment pores. Enable this option to
-mix dissolved tracers more rapidly near the seabed. It leaves solid particles and
-faunal activity unchanged. Add this block inside `biogeochemistry.sediments` in
-`main.yaml`, alongside `resuspension`. The sediment model must also be enabled.
-
-```yaml
-dispersion:
-    enabled: true
-    permeability: 1.0e-11   # m², an example for sand
-    decay_depth: 0.5        # cm below the sediment surface
-    output:
-        porewater_dispersion: true
-        permeability_reynolds: true
-```
-
-**How strongly does water move through the bed?** Supply a positive intrinsic
-permeability in m². Permeability describes how readily fluid flows through connected
-pores. Porosity describes how much of the sediment volume is pore space. Keep the
-two inputs separate. At fixed bottom stress, higher permeability increases mixing.
-
-**How deep does mixing reach?** The extra diffusivity falls to 37% of its surface
-value at one decay depth and 14% at two. With the default 0.5 cm, those depths are
-5 and 10 mm. This scale is independent of oxygen penetration. Use a positive value.
-
-**What should I plot?** Both outputs are optional and off by default. Compare
-`porewater_dispersion` (extra diffusivity in cm²/day on sediment interfaces) with
-`permeability_reynolds` (dimensionless, one value per time step). The latter rises
-with friction velocity and permeability. Values below roughly 0.02 suggest molecular
-diffusion dominates in flat beds. Values around 1–2 mark a transition towards
-turbulent mixing. Output averaging can hide brief transitions.
-
-For a control run, set `enabled: false` or omit the block. Neither diagnostic is then
-registered. Bioirrigation remains independently controlled. The existing
-`swi_diff_flux_*` includes physical dispersion when enabled. The water-side
-transfer law is unchanged and the model still computes one local exchange flux.
-
-**Model assumptions.** The extra diffusivity at depth $z$ is
-$C k u_*^2 \exp(-z/L)/\nu$, with permeability $k$, friction velocity $u_*$,
-kinematic viscosity $\nu$ and decay depth $L$. We adapt the flat-bed interfacial
-scaling of [Voermans et al. (2018)](https://doi.org/10.1002/2017WR022418)
-and the depth dependence studied by [Grant et al. (2020)](https://doi.org/10.1029/2019WR026822).
-We extrapolate the quadratic law continuously to zero flow. A cubic interpolation
-takes $C$ from 1.6 to 1.9 as $Re_K=u_*\sqrt{k}/\nu$ increases from 1 to 2.
-This interpolation and the use of one decay depth across regimes are model
-assumptions. Bedform pumping is unresolved. Check oxygen profiles and uptake
-together before transferring the example parameters to another site.
+The biogeochemistry behaviour is entirely determined by the contents of its configuration file (fabm.yaml), allowing flexible switching between simple test models and full ecosystem models. A sample configuration file can be found inside `sims/Biogeochemistry_toy_case/fabm.yaml`.
 
 ## Quick guide to the structure of the code
 
