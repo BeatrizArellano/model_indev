@@ -76,7 +76,7 @@
 !    * Required vs default:
 !        - required=.true. -> missing or null raises a clear error.
 !        - default=...     -> returned if missing or null; found=.false.
-!    * Validation (numbers): positive / nonnegative / min / max / finite (NaN check).
+!    * Validation (numbers): positive / nonnegative / min / max / finite (reject NaN and infinities).
 !    * Strings: trimming by default; optional enum check via choices=(/ 'Euler','Other' /)
 !    * Name-only lookup: if a short parameter is unique across levels, it resolves without a
 !      full dotted path; ambiguous short names return an error.
@@ -602,6 +602,10 @@ contains
       end if
 
       ! Validate 
+      if (present(finite)) then
+         if (finite .and. .not. ieee_is_finite(val)) &
+            call stop_missingpar('get_param_num','"'//trim(key)//'" must be finite.')
+      end if
       if (present(positive)     .and.  positive     .and. .not.(val > 0.0_rk))  &
          call stop_missingpar('get_param_num','"'//trim(key)//'" must be > 0.')
       if (present(nonnegative)  .and.  nonnegative  .and.      (val < 0.0_rk))  &
@@ -610,8 +614,6 @@ contains
          call stop_missingpar('get_param_num', limit_msg_num(key, '>=', min, val))
       if (present(max)          .and.               (val > max))                &
          call stop_missingpar('get_param_num', limit_msg_num(key, '<=', max, val))
-      if (present(finite) .and. finite .and. ieee_is_nan(val))    &
-         call stop_missingpar('get_param_num','"'//trim(key)//'" must be finite.')
 
       if (present(found)) found = .true.
    end function cfg_get_param_num
