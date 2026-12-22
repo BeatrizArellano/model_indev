@@ -43,7 +43,7 @@ contains
     !
     !   D_sol   : Molecular diffusivity of the solute  [m^2 s^-1]
     !
-    !   D_eff   : effective porewater diffusivity in sediment (tortuosity-corrected)  [m^2 s^-1]
+    !   D_eff   : porewater diffusivity (molecular corrected for tortuosity + physical mixing)  [m^2 s^-1]
     !
     !   dz_sed  : thickness of top sediment layer                                 [m]   
     !
@@ -65,11 +65,8 @@ contains
     !   diffusive boundary layer (DBL) thickness with a hydrodynamically controlled
     !   exchange formulation. A key motivation for this is to remove artificial 
     !   grid dependence in SWI fluxes. Instead of assuming a fixed DBL, 
-    !   the sediment–water flux emerges from the balance between turbulent transport 
-    !   at the bottm boundary layer and molecular diffusion in the sediment.
-    !   Bottom stress (via the friction velocity) controls the water-side
-    !   transport dominated by turbulece, while porewater molecular diffusivity controls 
-    !   the sediment-side transport.
+    !   a single flux crosses both sides. D_sol sets the water-side Schmidt number.
+    !   D_eff includes any hydrodynamic mixing on the sediment side only.
     !   The transfer coefficient beta is evaluated using the large-Schmidt-number approximations
     !   of Umlauf et al. (2023). All biogeochemical tracers have large Schmidt numbers. 
     !   The smooth, transitional, and rough regimes are distinguished using the roughness 
@@ -166,7 +163,7 @@ contains
         !--------------------------
         ! Sediment-side diffusive conductance of the top sediment layer G_sed [m/s]
         ! From Eq. 22 in Umlauf et al. (2023)
-        !   G_sed ~ D_eff / (0.5*dz_sed)
+        !   G_sed = phi_swi * D_eff / (0.5*dz_sed)
         !--------------------------
         L_sed = 0.5_rk * dz_sed     ! Distance between the centre of the top sediment layer and the sediment-water interface
         G_sed = max(phi_swi, eps) * D_eff / L_sed

@@ -1,4 +1,5 @@
 module bio_params
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use precision_types,  only: rk
   use read_config_yaml, only: ConfigParams
   use str_utils,        only: to_lower
@@ -50,6 +51,13 @@ module bio_params
         real(rk) :: poro_sfc                ! Porosity at SWI [-]
         real(rk) :: poro_deep               ! Asymptotic porosity at depth [-]
         real(rk) :: poro_decay              ! Decay depth for porosity exponential decay (user: cm; SI: m)     
+        ! Hydrodynamic mixing of dissolved tracers in porewater
+        logical  :: dispersion_enabled = .false.
+        real(rk) :: permeability = 0.0_rk   ! Intrinsic permeability [m2]
+        real(rk) :: dispersion_ez = 0.5_rk  ! E-folding depth [user: cm, SI: m]
+        logical  :: output_dispersion = .false.
+        logical  :: output_rek = .false.
+
         !--- Natural resuspension (all coefficients already in SI units)
         logical  :: resuspension_enabled = .false.  ! Bottom-stress-driven particulate erosion
         real(rk) :: tau_crit = 0.3_rk              ! Critical erosion stress [Pa]
@@ -146,6 +154,8 @@ contains
 
         character(len=7), parameter :: mode_choices(3) = [ character(len=7) :: 'off', 'static', 'dynamic' ]
 
+        character(*), parameter :: disp = 'biogeochemistry.sediments.dispersion.'
+
         SedP = default_sed_params()
 
         ! --------- Sedimentation rate -----------
@@ -154,6 +164,19 @@ contains
         SedP%poro_sfc   = cfg_params%get_param_num('biogeochemistry.sediments.porosity_surface', default=def_poro_sfc, finite=.true., min=0.0_rk, max=1._rk)
         SedP%poro_deep  = cfg_params%get_param_num('biogeochemistry.sediments.porosity_depth', default=def_poro_deep, finite=.true., min=0.0_rk, max=SedP%poro_sfc)
         SedP%poro_decay = cfg_params%get_param_num('biogeochemistry.sediments.porosity_decay_depth', default=def_poro_decay, finite=.true., positive=.true.)
+        ! A missing block preserves molecular diffusion alone. Ignore inactive settings.
+        SedP%dispersion_enabled = cfg_params%get_param_logical(disp//'enabled', default=.false.)
+        if (SedP%dispersion_enabled) then
+            SedP%permeability = cfg_params%get_param_num(disp//'permeability', required=.true., &
+                                                            finite=.true., positive=.true.)
+            SedP%dispersion_ez = cfg_params%get_param_num(disp//'decay_depth', default=SedP%dispersion_ez, &
+                                                          finite=.true., positive=.true.)
+            if (.not. ieee_is_finite(SedP%permeability) .or. .not. ieee_is_finite(SedP%dispersion_ez)) &
+                error stop 'Porewater dispersion requires finite permeability and decay depth.'
+            SedP%output_dispersion = cfg_params%get_param_logical(disp//'output.porewater_dispersion', default=.false.)
+            SedP%output_rek = cfg_params%get_param_logical(disp//'output.permeability_reynolds', default=.false.)
+        end if
+
         ! -------- Natural sediment resuspension (SI units) ------------
         SedP%resuspension_enabled = cfg_params%get_param_logical( &
             'biogeochemistry.sediments.resuspension.enabled', default=def_resuspension_enabled)

@@ -39,6 +39,7 @@ module bio_types
     real(rk), allocatable :: vert_diff(:)                    ! vertical diffusivity
     ! Sediment arrays (defined for the full column)
     real(rk), allocatable :: porosity(:)                     ! Porosity
+    real(rk), allocatable :: full_dispersion(:)  ! Output on full-grid interfaces [cm2 d-1]
     real(rk), allocatable :: full_biotur(:)                  ! Bioturbation
     real(rk), allocatable :: full_bioirr(:)                  ! Bioirrigation
     ! Surface variables
@@ -123,9 +124,13 @@ module bio_types
 
       ! ---- Working arrays
       real(rk), allocatable :: bulk_conc(:,:)      ! (nsed, n_interior) Bulk-sediment concentrations for mass-conservation
-      real(rk), allocatable :: diff_sed(:)         ! Array to store effective diffusivities scaled by tortuosity per tracer
+      real(rk) :: bottom_kin_visc = 0.0_rk         ! Bottom-water kinematic viscosity [m2 s-1]
+      real(rk) :: Re_K = 0.0_rk                    ! Permeability Reynolds number [-]
+      real(rk), allocatable :: dispersion_shape(:) ! Fraction of surface mixing at each interface
+      real(rk), allocatable :: dispersion(:)       ! Extra porewater diffusivity [m2 s-1], before porosity weighting
+      real(rk), allocatable :: diff_sed(:)         ! Porosity-weighted molecular + hydrodynamic diffusivity
       real(rk), allocatable :: diff_sed0(:)        ! Array to store free-solution diffusivities (not scaled)
-      real(rk), allocatable :: diff_sed_max(:)     ! Array to store maximum effective diffusivities scaled by tortuosity for all tracers
+      real(rk), allocatable :: diff_sed_max(:)     ! Maximum of diff_sed over transported solutes
       real(rk), allocatable :: Db_eff_solids(:)    ! Array to store effective bioturbation diffusivity (scaled by 1-phi)
       real(rk), allocatable :: swi_flux(:)         ! Flux of solutes due to diffusion at the sediment-water interface (tracer specific)  [conc units * m s-1]
       real(rk), allocatable :: swi_flux_out(:)     ! Flux of solutes at the sediment-water interface (tracer specific) [conc units * m d-1]

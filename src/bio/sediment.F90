@@ -10,12 +10,13 @@ module sediment
     use str_utils,         only: to_lower
     use tridiagonal,       only: init_tridiag, clear_tridiag
 
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     implicit none
     private
 
     public :: init_sediment, output_sed_profiles, clear_sediment_env, write_tracer_properties
     public :: phase_to_bulk, bulk_to_phase, phase_to_bulk_all, bulk_to_phase_all
-    public :: recover_faunal_activity
+    public :: recover_faunal_activity, update_hydrodynamic_dispersion, bulk_solute_diffusivity
 
     real(rk), parameter :: faunal_recovery_seed = 1.0e-6_rk  ! Numerical seed for recovery from complete depletion
 
@@ -58,6 +59,12 @@ contains
 
         ! Allocate working arrays 
         call allocate_sed_arrays(SE)
+
+        if (SE%params_SI%dispersion_enabled) then
+            call compute_dispersion_shape(grid, SE%params_SI%dispersion_ez, SE%dispersion_shape)
+            write(*,'(A,ES12.4,A,F8.3,A)') '  Porewater dispersion: permeability = ', SE%params_user%permeability, &
+                ' m2, e-folding depth = ', SE%params_user%dispersion_ez, ' cm'
+        end if
 
         SE%use_bioturbation       = (SE%params_SI%biot_mode /= 'off')
         SE%use_bioirrigation      = (SE%params_SI%irr_mode  /= 'off')
@@ -249,11 +256,61 @@ contains
         end if
     end subroutine recover_faunal_activity
 
+    ! Porosity weights both terms once. Only molecular diffusion follows tortuous paths.
+    ! Keep the original order of operations for runs without physical mixing.
+    pure real(rk) function bulk_solute_diffusivity(SE, k, D0) result(diff)
+        type(SedimentEnv), intent(in) :: SE
+        integer, intent(in) :: k
+        real(rk), intent(in) :: D0
+
+        diff = SE%poro_w(k) * D0 / max(SE%theta2(k), 1.0e-12_rk) + SE%poro_w(k) * SE%dispersion(k)
+    end function bulk_solute_diffusivity
+
+    ! z_w increases downwards from zero at the SWI. Only the extra mixing decays.
+    ! Exponential profile motivated by Grant et al. (2020), doi:10.1029/2019WR026822.
+    subroutine compute_dispersion_shape(grid, decay_depth, shape_w)
+        type(VerticalGrid), intent(in) :: grid
+        real(rk), intent(in) :: decay_depth  ! [m]
+        real(rk), intent(out) :: shape_w(0:grid%nz)
+
+        shape_w = exp(-grid%z_w(0:grid%nz) / decay_depth)
+    end subroutine compute_dispersion_shape
+
+    ! Physical mixing of solutes, independent of fauna and of the tracer's molecular diffusivity.
+    ! Voermans et al. (2018), doi:10.1002/2017WR022418, Eqs. 11 and 13, give interfacial
+    ! transport scales. We extend the dominant physical contribution into the sediment.
+    ! Below Re_K ~ 0.02 we extrapolate towards zero without switching off at a fixed threshold.
+    ! The cubic blend over 1..2 is a model choice to avoid jumps during tidal reversals.
+    subroutine update_hydrodynamic_dispersion(SE, u_taub, kin_visc)
+        type(SedimentEnv), intent(inout) :: SE
+        real(rk), intent(in) :: u_taub, kin_visc  ! Friction speed [m/s], kinematic viscosity [m2/s]
+        real(rk), parameter :: gamma_disp = 1.6_rk, beta_turb = 1.9_rk
+        real(rk), parameter :: ReK_lower = 1.0_rk, ReK_upper = 2.0_rk
+        real(rk) :: x, weight, coeff, surface
+
+        if (.not. SE%params_SI%dispersion_enabled) return
+        if (.not. ieee_is_finite(kin_visc) .or. .not. ieee_is_finite(u_taub)) &
+            error stop 'Porewater dispersion requires finite viscosity and friction velocity.'
+        if (kin_visc <= 0.0_rk .or. u_taub < 0.0_rk) &
+            error stop 'Porewater dispersion requires positive viscosity and nonnegative friction velocity.'
+
+        SE%Re_K = u_taub * sqrt(SE%params_SI%permeability) / kin_visc
+        x = min(1.0_rk, max(0.0_rk, (SE%Re_K - ReK_lower) / (ReK_upper - ReK_lower)))
+        weight = x*x*(3.0_rk - 2.0_rk*x)
+        coeff = gamma_disp + (beta_turb - gamma_disp)*weight
+        surface = coeff * SE%params_SI%permeability * u_taub**2 / kin_visc
+        SE%dispersion(:) = surface * SE%dispersion_shape(:)
+    end subroutine update_hydrodynamic_dispersion
+
     !! Clear sediment environment state and release memory.
     !! Deallocates all sediment arrays, clears the tridiagonal workspace, resets flags/counters,
     !! and nullifies the grid pointer.
     subroutine clear_sediment_env(SE)
         type(SedimentEnv), intent(inout) :: SE
+
+        SE%Re_K = 0.0_rk
+        if (allocated(SE%dispersion_shape)) deallocate(SE%dispersion_shape)
+        if (allocated(SE%dispersion)) deallocate(SE%dispersion)
 
         ! ---- Deallocate allocatable arrays ----
         if (allocated(SE%poro))       deallocate(SE%poro)
@@ -653,6 +710,11 @@ contains
         si%poro_decay    = user%poro_decay    * cm_to_m
         si%biot_mld      = user%biot_mld      * cm_to_m
         si%biot_ez       = user%biot_ez       * cm_to_m
+        si%dispersion_enabled = user%dispersion_enabled
+        si%permeability = user%permeability
+        si%dispersion_ez = user%dispersion_ez * cm_to_m
+        si%output_dispersion = user%output_dispersion
+        si%output_rek = user%output_rek
         si%irr_ez        = user%irr_ez        * cm_to_m
 
         si%faunal_recovery_rate = user%faunal_recovery_rate / yr_to_s
@@ -717,6 +779,12 @@ contains
 
         if (allocated(SE%bioirr_w)) deallocate(SE%bioirr_w)
         allocate(SE%bioirr_w(0:nz)) 
+
+        SE%Re_K = 0.0_rk
+        if (allocated(SE%dispersion)) deallocate(SE%dispersion)
+        if (allocated(SE%dispersion_shape)) deallocate(SE%dispersion_shape)
+        allocate(SE%dispersion(0:nz), source=0.0_rk)
+        if (SE%params_SI%dispersion_enabled) allocate(SE%dispersion_shape(0:nz))
 
         ! Array to store molecular diffusivities in the sediments (unique per tracer)
         if (allocated(SE%diff_sed)) deallocate(SE%diff_sed)

@@ -18,6 +18,7 @@ module bio_main
     use read_config_yaml,    only: ConfigParams
     use sediment,            only: init_sediment, output_sed_profiles, clear_sediment_env, write_tracer_properties, &
                                    phase_to_bulk, bulk_to_phase, phase_to_bulk_all, bulk_to_phase_all, recover_faunal_activity
+    use sediment,            only: update_hydrodynamic_dispersion, bulk_solute_diffusivity
     use sediment_diffusion,  only: scalar_diffusion_sed
     use sediment_exchange,   only: compute_solute_flux_swi, apply_particulate_deposition, apply_bioirrigation, &
                                    compute_natural_erosion, apply_particulate_exchange
@@ -240,7 +241,7 @@ contains
                         if (BE%SED%params_user%output_swi_diff_fluxes) then
                             call register_variable(BE%dif_swiflux_vars, &
                                 name='swi_diff_flux_'//trim(BE%model%interior_state_variables(ivar)%name), &
-                                long_name='Diffusive sediment-water interface flux of '//trim(BE%model%interior_state_variables(ivar)%long_name)//' (positive upward into water column)', &
+                                long_name='Diffusive SWI flux (including physical dispersion if enabled) of '//trim(BE%model%interior_state_variables(ivar)%long_name)//' (positive upward into water column)', &
                                 units=trim(BE%model%interior_state_variables(ivar)%units)//' m d-1', &
                                 vert_coord='bottom', n_space_dims=0, &
                                 data_0d=BE%SED%swi_flux_out(ivar), &
@@ -643,6 +644,20 @@ contains
 
         !----- Dynamic sediment properties to output
         if (BE%params%sediments_enabled) then
+            if (BE%SED%params_user%output_rek) then
+                call register_variable(BE%env_int_vars, name='permeability_reynolds', &
+                    long_name='Permeability Reynolds number at the sediment-water interface', &
+                    units='1', vert_coord='bottom', n_space_dims=0, data_0d=BE%SED%Re_K, state_var=.false.)
+            end if
+            if (BE%SED%params_user%output_dispersion) then
+                if (allocated(BE%BS%full_dispersion)) deallocate(BE%BS%full_dispersion)
+                allocate(BE%BS%full_dispersion(0:nz))
+                BE%BS%full_dispersion = get_nan_rk()
+                call register_variable(BE%env_int_vars, name='porewater_dispersion', &
+                    long_name='Hydrodynamic porewater diffusivity excluding molecular diffusion', &
+                    units='cm2 d-1', vert_coord='interface', n_space_dims=1, data_1d=BE%BS%full_dispersion, &
+                    minimum=0.0_rk, missing_value=get_nan_rk(), state_var=.false.)
+            end if
             if(BE%SED%output_bioirr_dynamic) then
                 if(allocated(BE%BS%full_bioirr)) deallocate(BE%BS%full_bioirr)
                 allocate(BE%BS%full_bioirr(nz)) 
@@ -857,7 +872,7 @@ contains
         real(rk) :: swi_flux, swi_flux_max, swi_flux_applied, flux_into_water, flux_into_sed
         real(rk) :: tol
         real(rk) :: Tbot, Sbot, Pbot
-        real(rk) :: mu_dyn, nu_kin
+        real(rk) :: nu_kin
         logical  :: enforce_nonneg
         integer  :: ierr   
         real(rk) :: relax_step(BE%nwat) ! Temporary result from the implicit solver
@@ -947,8 +962,8 @@ contains
             Tbot = BE%BS%temp(kwb)             ! bottom-water temperature [C]
             Sbot = BE%BS%sal(kwb)              ! bottom-water salinity [psu]
             Pbot = BE%BS%pres(kwb) * 0.1_rk    ! bottom-water pressure [bar] for viscosity calculation: dbar -> bar
-            mu_dyn = viscosity(Tbot, Sbot, Pbot) * 1.0e-3_rk   ! Dynamic viscosity [Pa s]
-            nu_kin = mu_dyn / BE%BS%rho(kwb)                   ! Kinematic viscosity [m2 s-1]      
+            nu_kin = BE%SED%bottom_kin_visc
+
             D0_max = 0._rk
             do ivar=1, nint
                 if (BE%tracer_info(ivar)%is_solute .and. .not. BE%tracer_info(ivar)%disable_transport) then
@@ -962,7 +977,7 @@ contains
             if (D0_max <= 0._rk) D0_max = 1.0e-9_rk   ! typical molecular D in seawater
 
             do k = 0, BE%nsed
-                BE%SED%diff_sed_max(k) = BE%SED%poro_w(k) * D0_max / max(BE%SED%theta2(k), 1.0e-12_rk)
+                BE%SED%diff_sed_max(k) = bulk_solute_diffusivity(BE%SED, k, D0_max)
             end do
 
             ! Compute effective biodiffusivities for particulates
@@ -988,6 +1003,10 @@ contains
         ! Compute safe time-step for subcycling transport processes
         !------------------------------------------------------
         call compute_transport_safe_dt(BE, dt_main, dt_transport_safe)
+        if (BE%params%sediments_enabled) then
+            if (BE%SED%params_SI%dispersion_enabled) &
+                call limit_dispersion_timestep(BE, D0_max, dt_transport_safe)
+        end if
         
         if (allocated(BE%relax_tendency)) BE%relax_tendency = 0.0_rk
         dt_done = 0.0_rk  ! How long of the main time step has been completed
@@ -1152,16 +1171,11 @@ contains
                         c_w = BE%BS%interior_state(kwb, ivar)         ! bottom water [per water volume]
                         c_s = BE%BS%interior_state(kss, ivar)         ! concentration per porewater at top sed layer
                         phi_swi = BE%SED%poro_w(kswi)                 ! Porosity at the sediment-water interface
-                                            ! Effective porewater diffusivity at sediment-water interface
+                        ! Only the sediment side includes the physical enhancement.
                         D0 = BE%SED%diff_sed0(ivar)
-                        Deff = D0 / max(BE%SED%theta2(kswi), 1.0e-12_rk)   ! Dividing by tortuosity
-
-                        ! Build sediment interface diffusivity for BULK diffusion
-                        ! Canonical for solutes: only molecular diffusion with tortuosity + porosity factor in the bulk flux term:
-                        !    F = - phi_w * (D0/theta^2) * dC_pw/dz
-                        ! Here we approximate this in bulk form by using diff_sed = phi_w * D_eff
+                        Deff = D0 / max(BE%SED%theta2(kswi), 1.0e-12_rk) + BE%SED%dispersion(kswi)
                         do k = 0, nsed
-                            BE%SED%diff_sed(k) = BE%SED%poro_w(k) * D0 / max(BE%SED%theta2(k), 1.0e-12_rk)
+                            BE%SED%diff_sed(k) = bulk_solute_diffusivity(BE%SED, k, D0)
                         end do
 
                         ! Exchange flux between sediment and water (positive upward into water)
@@ -1503,6 +1517,35 @@ contains
         
     end subroutine integrate_bio_fabm
 
+    ! The internal diffusion CFL check covers interior cells. At the SWI the exchange
+    ! flux is explicit even for fully implicit internal diffusion. A unit concentration
+    ! difference gives the combined conductance for the fastest diffusing solute.
+    subroutine limit_dispersion_timestep(BE, D0_max, dt_safe)
+        type(BioEnv), intent(in) :: BE
+        real(rk), intent(in) :: D0_max
+        real(rk), intent(inout) :: dt_safe
+        integer :: n
+        real(rk) :: G, Deff, rate, explicit_fraction
+
+        n = BE%nsed
+        Deff = D0_max / max(BE%SED%theta2(n), 1.0e-12_rk) + BE%SED%dispersion(n)
+        call compute_solute_flux_swi(c_w=0.0_rk, c_s=1.0_rk, phi_swi=BE%SED%poro_w(n), &
+            u_taub=BE%BS%u_taub, z0b=BE%BS%z0b, h0b=BE%BS%h0b, Nz=BE%BS%Nz_btm, Kz=BE%BS%Kz_btm, &
+            D_sol=D0_max, D_eff=Deff, dz_w=BE%wat_grid%dz(1), dz_sed=BE%sed_grid%dz(n), &
+            kin_visc=BE%SED%bottom_kin_visc, swi_flux=G)
+
+        ! Keep the two exchanging cells from overshooting equilibrium.
+        rate = G * (1.0_rk / BE%wat_grid%dz(1) + 1.0_rk / BE%SED%porewat_thickness(n))
+        explicit_fraction = 1.0_rk - BE%SED%params_SI%cnpar_sed
+        if (n > 1 .and. explicit_fraction > 0.0_rk) then
+            rate = rate + explicit_fraction * 2.0_rk * BE%SED%diff_sed_max(n-1) / &
+                ((BE%sed_grid%dz(n) + BE%sed_grid%dz(n-1)) * BE%SED%porewat_thickness(n))
+            rate = max(rate, explicit_fraction * 2.0_rk * BE%SED%diff_sed_max(1) / &
+                ((BE%sed_grid%dz(1) + BE%sed_grid%dz(2)) * BE%SED%porewat_thickness(1)))
+        end if
+        if (rate > 0.0_rk) dt_safe = min(dt_safe, 1.0_rk / rate)
+    end subroutine limit_dispersion_timestep
+
     !==============================================================
     ! Clears memory associated with bio_main
     !==============================================================
@@ -1546,6 +1589,7 @@ contains
         if (allocated(BE%BS%vert_diff)) deallocate(BE%BS%vert_diff)
         if (allocated(BE%BS%atten_coeff)) deallocate(BE%BS%atten_coeff)
         if (allocated(BE%BS%porosity))  deallocate(BE%BS%porosity)
+        if (allocated(BE%BS%full_dispersion)) deallocate(BE%BS%full_dispersion)
         if(allocated(BE%BS%full_bioirr)) deallocate(BE%BS%full_bioirr)
         if(allocated(BE%BS%full_biotur)) deallocate(BE%BS%full_biotur)  
 
@@ -1733,7 +1777,7 @@ contains
 
         integer :: nz, nwat, nsed
         integer :: kwb, kws
-        real(rk) :: Tbot, Sbot, Rhobot, Pbot
+        real(rk) :: Tbot, Sbot, Rhobot, Pbot, nu_bottom
 
         real(rk), parameter :: sec_per_yr = 365.25_rk * 86400.0_rk
         real(rk), parameter :: m2s_to_cm2yr = 1.0e4_rk * sec_per_yr
@@ -1795,6 +1839,17 @@ contains
             if (BE%params%sediments_enabled) then
                 Pbot = BE%BS%pres(kwb)
                 BE%BS%pres(1:nsed) = Pbot   ! Copy bottom-water pressure in sediment layers
+            end if
+        end if
+
+        ! Update once for the initial output and once per main step, before transport subcycling.
+        if (BE%params%sediments_enabled .and. nsed > 0) then
+            nu_bottom = viscosity(BE%BS%temp(kwb), BE%BS%sal(kwb), &
+                BE%BS%pres(kwb)*0.1_rk) * 1.0e-3_rk / BE%BS%rho(kwb)
+            BE%SED%bottom_kin_visc = nu_bottom
+            call update_hydrodynamic_dispersion(BE%SED, BE%BS%u_taub, nu_bottom)
+            if (allocated(BE%BS%full_dispersion)) then
+                BE%BS%full_dispersion(0:nsed) = BE%SED%dispersion * (1.0e4_rk * sec_per_day)
             end if
         end if
 
