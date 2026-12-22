@@ -266,11 +266,72 @@ contains
         shape_w = exp(-grid%z_w(0:grid%nz) / decay_depth)
     end subroutine compute_dispersion_shape
 
-    ! Physical mixing of solutes, independent of fauna and of the tracer's molecular diffusivity.
-    ! Voermans et al. (2018), doi:10.1002/2017WR022418, Eqs. 11 and 13, give interfacial
-    ! transport scales. We extend the dominant physical contribution into the sediment.
-    ! Below Re_K ~ 0.02 we extrapolate towards zero without switching off at a fixed threshold.
-    ! The cubic blend over 1..2 is a model choice to avoid jumps during tidal reversals.
+    !-----------------------------------------------------------------------
+    ! Hydrodynamic porewater dispersion
+    !-----------------------------------------------------------------------
+    ! Flow over permeable sediments enhances solute transport within the
+    ! porewater through dispersive mixing and turbulent diffusion.
+    !
+    ! Voermans et al. (2018, Eq. 2) describe effective diffusivity as the
+    ! sum of molecular, dispersive and turbulent diffusivities:
+    !
+    !    D_eff = D + D_d + D_t
+    !
+    ! The relative importance of these mechanisms is governed by the
+    ! permeability Reynolds number:
+    !
+    !    Re_K = u_* * sqrt(K) / nu
+    !
+    ! where:
+    !    u_*  = bottom friction velocity          [m s-1]
+    !    K    = intrinsic sediment permeability  [m2]
+    !    nu   = kinematic viscosity of seawater   [m2 s-1]
+    !
+    ! Following Voermans et al. (2018, Eqs. 11 and 13), the dominant
+    ! hydrodynamic contribution to interfacial diffusivity is expressed as:
+    !
+    !    D_disp(0) = gamma * nu * Re_K^2
+    !              = gamma * K * u_*^2 / nu        [m2 s-1]
+    !
+    ! The empirical coefficients distinguish two hydrodynamic regimes:
+    !
+    !    gamma = 1.6   Dispersive mixing
+    !    gamma = 1.9   Turbulent diffusion
+    !
+    ! A cubic smoothstep interpolation between these coefficients over
+    ! Re_K = 1-2 provides a continuous and differentiable transition
+    ! under varying hydrodynamic forcing.
+    !
+    ! Below Re_K ~ 0.02, molecular diffusion dominates. The dispersive
+    ! contribution is extrapolated continuously towards zero as
+    ! permeability or friction velocity decreases.
+    !
+    ! The interfacial scaling is applied to sediment-side transport
+    ! and extended vertically using an exponential attenuation profile,
+    ! motivated by Grant et al. (2020):
+    !
+    !    D_disp(z) = D_disp(0) * exp(-z/L_disp)
+    !
+    ! where z is depth below the sediment-water interface and L_disp
+    ! is the prescribed e-folding depth of hydrodynamic mixing.
+    !
+    ! The effective porewater diffusivity combines tortuosity-corrected
+    ! molecular diffusion and hydrodynamic dispersion:
+    !
+    !    D_eff(z) = D0/theta^2(z) + D_disp(z)
+    !
+    ! Hydrodynamic dispersion acts on dissolved tracers only and is
+    ! independent of bioturbation and bioirrigation.
+    !
+    ! At the sediment-water interface, the enhancement is applied to
+    ! the sediment-side conductance, while water-side transport remains
+    ! governed by the formulation of Umlauf et al. (2023).
+    !
+    ! References:
+    !   Voermans et al. (2018), doi:10.1002/2017WR022418
+    !   Grant et al. (2020), doi:10.1029/2019WR026822
+    !   Umlauf et al. (2023), doi:10.1029/2023JC019651
+    !-----------------------------------------------------------------------
     subroutine update_hydrodynamic_dispersion(SE, u_taub, kin_visc)
         type(SedimentEnv), intent(inout) :: SE
         real(rk), intent(in) :: u_taub, kin_visc  ! Friction speed [m/s], kinematic viscosity [m2/s]
