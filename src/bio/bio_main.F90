@@ -1007,10 +1007,6 @@ contains
         ! Compute safe time-step for subcycling transport processes
         !------------------------------------------------------
         call compute_transport_safe_dt(BE, dt_main, dt_transport_safe)
-        if (BE%params%sediments_enabled) then
-            if (BE%SED%params_SI%dispersion_enabled) &
-                call limit_dispersion_timestep(BE, D0_max, dt_transport_safe)
-        end if
         
         if (allocated(BE%relax_tendency)) BE%relax_tendency = 0.0_rk
         dt_done = 0.0_rk  ! How long of the main time step has been completed
@@ -1535,35 +1531,6 @@ contains
         end if    
         
     end subroutine integrate_bio_fabm
-
-    ! The internal diffusion CFL check covers interior cells. At the SWI the exchange
-    ! flux is explicit even for fully implicit internal diffusion. A unit concentration
-    ! difference gives the combined conductance for the fastest diffusing solute.
-    subroutine limit_dispersion_timestep(BE, D0_max, dt_safe)
-        type(BioEnv), intent(in) :: BE
-        real(rk), intent(in) :: D0_max
-        real(rk), intent(inout) :: dt_safe
-        integer :: n
-        real(rk) :: G, Deff, rate, explicit_fraction
-
-        n = BE%nsed
-        Deff = D0_max / max(BE%SED%theta2(n), 1.0e-12_rk) + BE%SED%dispersion(n)
-        call compute_solute_flux_swi(c_w=0.0_rk, c_s=1.0_rk, phi_swi=BE%SED%poro_w(n), &
-            u_taub=BE%BS%u_taub, z0b=BE%BS%z0b, h0b=BE%BS%h0b, Nz=BE%BS%Nz_btm, Kz=BE%BS%Kz_btm, &
-            D_sol=D0_max, D_eff=Deff, dz_w=BE%wat_grid%dz(1), dz_sed=BE%sed_grid%dz(n), &
-            kin_visc=BE%SED%bottom_kin_visc, swi_flux=G)
-
-        ! Keep the two exchanging cells from overshooting equilibrium.
-        rate = G * (1.0_rk / BE%wat_grid%dz(1) + 1.0_rk / BE%SED%porewat_thickness(n))
-        explicit_fraction = 1.0_rk - BE%SED%params_SI%cnpar_sed
-        if (n > 1 .and. explicit_fraction > 0.0_rk) then
-            rate = rate + explicit_fraction * 2.0_rk * BE%SED%diff_sed_max(n-1) / &
-                ((BE%sed_grid%dz(n) + BE%sed_grid%dz(n-1)) * BE%SED%porewat_thickness(n))
-            rate = max(rate, explicit_fraction * 2.0_rk * BE%SED%diff_sed_max(1) / &
-                ((BE%sed_grid%dz(1) + BE%sed_grid%dz(2)) * BE%SED%porewat_thickness(1)))
-        end if
-        if (rate > 0.0_rk) dt_safe = min(dt_safe, 1.0_rk / rate)
-    end subroutine limit_dispersion_timestep
 
     !==============================================================
     ! Clears memory associated with bio_main
