@@ -98,13 +98,19 @@ contains
     !   the flux is treated as a linear sink proportional to the
     !   local concentration and added implicitly to the diagonal.
     !
+    ! bc_top_flux_applied, bc_bot_flux_applied (optional outputs):
+    !   - Realised Neumann fluxes into the sediment column, including Patankar
+    !     limitation if applied. Zero for Dirichlet boundaries.
+    !   - Use these fluxes for equal-and-opposite exchange with another domain.
+    !
     ! Defaults:
     !   - bc_top_type = BC_NEUMANN, bc_top_value = 0.0   (zero diffusive flux)
     !   - bc_bot_type = BC_NEUMANN, bc_bot_value = 0.0   (zero diffusive flux)
     subroutine scalar_diffusion_sed(Var, N, dt, h, phase_thickness, diff, cnpar, tricoef,  &
                                     ierr, enforce_nonneg,                 &
                                     bc_top_type, bc_top_value,            &
-                                    bc_bot_type, bc_bot_value)
+                                    bc_bot_type, bc_bot_value,            &
+                                    bc_top_flux_applied, bc_bot_flux_applied)
         
         real(rk),           intent(inout) :: Var(1:N)
         integer,            intent(in)    :: N
@@ -119,6 +125,7 @@ contains
         logical,         intent(in), optional :: enforce_nonneg
         integer,         intent(in), optional :: bc_top_type, bc_bot_type
         real(rk),        intent(in), optional :: bc_top_value, bc_bot_value
+        real(rk),       intent(out), optional :: bc_top_flux_applied, bc_bot_flux_applied
   
 
         integer :: i
@@ -128,7 +135,9 @@ contains
         ! --- Local defaults ---
         logical  :: do_nonneg
         integer  :: top_type, bot_type
-        real(rk) :: top_val,  bot_val  
+        real(rk) :: top_val,  bot_val
+        real(rk) :: top_denom, bot_denom
+        logical  :: top_patankar, bot_patankar
 
         do_nonneg = .false.
         top_type  = BC_NEUMANN;  top_val = 0.0_rk
@@ -140,6 +149,16 @@ contains
         if (present(bc_bot_type))    bot_type  = bc_bot_type
         if (present(bc_bot_value))   bot_val   = bc_bot_value
         
+        if (present(bc_top_flux_applied)) bc_top_flux_applied = 0.0_rk
+        if (present(bc_bot_flux_applied)) bc_bot_flux_applied = 0.0_rk
+
+        top_patankar = do_nonneg .and. top_type == BC_NEUMANN .and. top_val < 0.0_rk
+        bot_patankar = do_nonneg .and. bot_type == BC_NEUMANN .and. bot_val < 0.0_rk
+
+        ! Store the same denominators used by the Patankar sink terms.
+        top_denom = max(Var(N), tinyV)
+        bot_denom = max(Var(1), tinyV)
+
         ierr  = 0
         call reset_tridiag(tricoef)     
 
@@ -167,9 +186,9 @@ contains
                 !   (positive = into the layer, negative = out of the domain)
                 c = 2.0_rk* dt * diff(1)/(h(1)+h(2))/phase_thickness(1)
                 tricoef%cu(1) = -cnpar * c
-                if (do_nonneg .and. bot_val < 0.0_rk) then
+                if (bot_patankar) then
                     ! Patankar (1980) approach if flux leaves the column and non-negativity enforced
-                    tricoef%bu(1) = 1.0_rk - tricoef%cu(1) - dt*bot_val / (max(Var(1),tinyV)*phase_thickness(1))
+                    tricoef%bu(1) = 1.0_rk - tricoef%cu(1) - dt*bot_val / (bot_denom*phase_thickness(1))
                     tricoef%du(1) = Var(1) + (1.0_rk-cnpar)*c*(Var(2)-Var(1))
                 else
                     tricoef%bu(1) = 1.0_rk - tricoef%cu(1)
@@ -197,8 +216,8 @@ contains
                 a = 2.0_rk * dt * diff(N-1)/(h(N)+h(N-1))/phase_thickness(N)
                 tricoef%au(N) = -cnpar * a
                 ! Patankar approach if flux leaves the column and non-negativity enforced
-                if (do_nonneg .and. top_val < 0.0_rk) then
-                    tricoef%bu(N) = 1.0_rk - tricoef%au(N) - dt*top_val / (max(Var(N),tinyV)*phase_thickness(N))
+                if (top_patankar) then
+                    tricoef%bu(N) = 1.0_rk - tricoef%au(N) - dt*top_val / (top_denom*phase_thickness(N))
                     tricoef%du(N) = Var(N) + (1.0_rk-cnpar)*a*(Var(N-1)-Var(N))
                 else
                     tricoef%bu(N) = 1.0_rk - tricoef%au(N)
@@ -218,6 +237,28 @@ contains
         ! Solve tridiagonal system
         !---------------------------
         call solve_tridiag(1,N,tricoef,Var)
+
+        ! Report the flux actually represented by the solved boundary equation.
+        ! For a Patankar sink the flux is proportional to the new concentration.
+        if (present(bc_top_flux_applied)) then
+            if (top_type == BC_NEUMANN) then
+                if (top_patankar) then
+                    bc_top_flux_applied = top_val * Var(N) / top_denom
+                else
+                    bc_top_flux_applied = top_val
+                end if
+            end if
+        end if
+
+        if (present(bc_bot_flux_applied)) then
+            if (bot_type == BC_NEUMANN) then
+                if (bot_patankar) then
+                    bc_bot_flux_applied = bot_val * Var(1) / bot_denom
+                else
+                    bc_bot_flux_applied = bot_val
+                end if
+            end if
+        end if
 
     end subroutine scalar_diffusion_sed
 

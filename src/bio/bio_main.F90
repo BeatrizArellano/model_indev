@@ -867,10 +867,9 @@ contains
         character(len=128) :: reaction_limiter_name
         integer  :: kwb, kws, ksb, kss, kswi, nwat, nsed, nfaces_wat
         real(rk) :: vel_swi, erosion_flux
-        real(rk) :: c_w, c_s, M_old, M_new
+        real(rk) :: c_w, c_s
         real(rk) :: D0, D0_max, Deff, phi_swi
         real(rk) :: swi_flux, swi_flux_max, swi_flux_applied, flux_into_water, flux_into_sed
-        real(rk) :: tol
         real(rk) :: Tbot, Sbot, Pbot
         real(rk) :: nu_kin
         logical  :: enforce_nonneg
@@ -1207,12 +1206,8 @@ contains
                             !---------------------------------------------------------
                             swi_flux_max = (BE%SED%porewat_thickness(kss) * max(BE%BS%interior_state(kss,ivar), 0._rk)) / dt_sub ! Maximum physically possible export flux
                             swi_flux = min(swi_flux, swi_flux_max)
-                            flux_into_water = swi_flux
                             flux_into_sed = -swi_flux  ! Flux out of the sediments (negative in this case)
-  
-                            ! Total mass of solute in the sediment column
-                            M_old = sum(BE%BS%interior_state(1:nsed, ivar) * BE%SED%porewat_thickness(1:nsed))
-            
+
                             enforce_nonneg = .true.   ! To apply a Patankar limitation 
 
                             ! Applying diffusion to porewater solute concentration with Neumann BC at top = -swi_flux
@@ -1222,15 +1217,12 @@ contains
                                                       h=BE%sed_grid%dz, phase_thickness=BE%SED%porewat_thickness, &
                                                       diff=BE%SED%diff_sed, cnpar=BE%SED%params_SI%cnpar_sed, tricoef=BE%SED%sed_trid, ierr=ierr, &
                                                       enforce_nonneg=enforce_nonneg, bc_top_type=BC_NEUMANN, bc_top_value=flux_into_sed, &
-                                                      bc_bot_type=BC_NEUMANN, bc_bot_value=0.0_rk)
+                                                      bc_bot_type=BC_NEUMANN, bc_bot_value=0.0_rk, &
+                                                      bc_top_flux_applied=swi_flux_applied)
 
-                            ! New mass of solute in the sediment column after mixing
-                            M_new = sum(BE%BS%interior_state(1:nsed, ivar) * BE%SED%porewat_thickness(1:nsed))
-
-                            ! Correction of the flux because it was limited by Patankar
-                            swi_flux = max(0._rk, (M_old - M_new) / dt_sub)
-                            tol = 1.0e-12_rk * max(1.0_rk, abs(swi_flux_max))
-                            if (abs(swi_flux) < tol) swi_flux = 0._rk
+                            ! Transfer the realised sediment boundary flux with opposite sign.
+                            ! Do not truncate small fluxes after removing mass from the donor.
+                            swi_flux = -swi_flux_applied
 
                             flux_into_water = swi_flux
 
@@ -1266,7 +1258,6 @@ contains
                             swi_flux_max = (BE%wat_grid%dz(1) * max(BE%BS%interior_state(kwb,ivar), 0._rk)) / dt_sub  ! Maximum physically possible export flux
                             swi_flux = max(swi_flux, -swi_flux_max)   ! since swi_flux is negative
                             flux_into_water = swi_flux   ! Flux out of the water (negative)
-                            flux_into_sed = -swi_flux    ! Flux into sediments (positive)
 
                             enforce_nonneg = .true.   ! To apply a Patankar limitation 
                             swi_flux_applied = 0.0_rk
@@ -1298,9 +1289,8 @@ contains
                                                       bc_bot_flux_applied=swi_flux_applied)
                             end if
 
+                            ! Use the realised flux without truncation, as for the sediment donor.
                             swi_flux = swi_flux_applied
-                            tol = 1.0e-12_rk * max(1.0_rk, abs(swi_flux_max))
-                            if (abs(swi_flux) < tol) swi_flux = 0._rk
 
                             flux_into_sed = -swi_flux    ! Flux into sediments (positive)
 

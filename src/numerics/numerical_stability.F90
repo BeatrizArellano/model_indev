@@ -792,10 +792,19 @@ contains
         nsub = 1; dt_sub = dt; return
       end if
 
-      do i = 2, N-1
+      ! Include boundary cells: their porewater or solid storage capacity can
+      ! be smaller than that of the neighbouring interior cells. Only internal
+      ! interfaces contribute here; Neumann exchange is handled separately.
+      do i = 1, N
         if (phase_thickness(i) <= eps) cycle
-        a = 2._rk * max(diff(i-1),0._rk) / (dz(i)+dz(i-1)) / phase_thickness(i)
-        c = 2._rk * max(diff(i  ),0._rk) / (dz(i)+dz(i+1)) / phase_thickness(i)
+        a = 0._rk
+        c = 0._rk
+        if (i > 1) then
+          a = 2._rk * max(diff(i-1),0._rk) / (dz(i)+dz(i-1)) / phase_thickness(i)
+        end if
+        if (i < N) then
+          c = 2._rk * max(diff(i),0._rk) / (dz(i)+dz(i+1)) / phase_thickness(i)
+        end if
         cflD = (1._rk - cnpar) * dt * (a + c)
         if (cflD > cflD_max) cflD_max = cflD
       end do
